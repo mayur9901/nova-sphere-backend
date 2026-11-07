@@ -1,10 +1,25 @@
-import "dotenv/config";
+// Dependencies
 import express, { Request, Response } from "express";
+import cookieParser from "cookie-parser";
+import cors from "cors";
+
+// Custom modules
+import { prismaPg } from "./db/pg.db.js";
+import authRoutes from "./routes/auth.routes.js";
+import { FRONTEND_ORIGIN } from "./configs/env.js";
 
 const app = express();
-const PORT = process.env.PORT;
 
 app.use(express.json());
+app.use(cookieParser());
+app.use(
+  cors({
+    origin: FRONTEND_ORIGIN,
+  }),
+);
+
+// Routes
+app.use("/api/auth", authRoutes);
 
 // Home route
 app.get("/", (req: Request, res: Response) => {
@@ -13,7 +28,19 @@ app.get("/", (req: Request, res: Response) => {
   });
 });
 
-// Start the server
-app.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
+// db health check route
+app.get("/pg-db-health-check", async (req: Request, res: Response) => {
+  try {
+    await prismaPg.$queryRaw`SELECT 1`;
+
+    res.status(200).json({
+      message: "Database is healthy!",
+    });
+  } catch (error) {
+    res.status(500).json({
+      message: "Database is not healthy!",
+    });
+  }
 });
+
+export { app };

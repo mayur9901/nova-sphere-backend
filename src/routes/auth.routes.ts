@@ -1,0 +1,26 @@
+import express from "express";
+import {
+  authMe,
+  login,
+  logout,
+  sendOtp,
+  signup,
+} from "../controllers/auth.controllers.js";
+import { validateSchema } from "../middlewares/validation.middleware.js";
+import {
+  loginSchema,
+  sendOtpSchema,
+  signupSchema,
+} from "../utils/validations/auth.validations.js";
+import { uploadAvatar } from "../middlewares/upload.middlewares.js";
+import { authUser } from "../middlewares/auth-user.middlewares.js";
+
+const router = express.Router();
+
+router.post("/send-otp", validateSchema(sendOtpSchema), sendOtp);
+router.post("/signup", uploadAvatar, validateSchema(signupSchema), signup);
+router.post("/login", validateSchema(loginSchema), login);
+router.get("/logout", logout);
+router.get("/auth-user", authUser, authMe);
+
+export default router;
