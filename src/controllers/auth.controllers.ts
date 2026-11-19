@@ -1,20 +1,90 @@
 // dependencies
 import bcrypt from "bcryptjs";
-import type { NextFunction, Request, Response } from "express";
+import type { CookieOptions, Request, Response } from "express";
 import jwt from "jsonwebtoken";
 
 // custom modules
 import { prismaPg } from "../db/pg.db.js";
-import { JWT_SECRET } from "../configs/env.js";
+import {
+  NODE_ENV,
+  REFRESH_TOKEN_SECRET,
+} from "../configs/env.js";
 import {
   deleteCloudinaryAvatar,
   uploadCloudinaryAvatar,
 } from "../services/cloudinary/avatar.js";
 import { generateOTP, sendOtpEmail, verifyOTP } from "../utils/otp.js";
 import { redis } from "../configs/redis.js";
+import {
+  ACCESS_TOKEN_TTL,
+  generateAccessToken,
+  generateRefreshToken,
+  generateSessionId,
+  REFRESH_TOKEN_TTL,
+} from "../utils/token.js";
 
-// JWT Secret
-const jwtSecret = JWT_SECRET as string;
+const isProduction = NODE_ENV === "production";
+
+// Cookie options
+const authCookieOptions: CookieOptions = {
+  httpOnly: true,
+  sameSite: isProduction ? "none" : "lax",
+  secure: isProduction,
+};
+
+// Generate access and refresh token
+const createAuthSession = async (userId: string) => {
+  const sessionId = generateSessionId();
+  const accessToken = generateAccessToken(userId, sessionId);
+  const refreshToken = generateRefreshToken(userId, sessionId);
+
+  await redis.set(sessionId, refreshToken, { EX: REFRESH_TOKEN_TTL });
+  return { accessToken, refreshToken };
+};
+
+// Set access and refresh token in cookies in respone
+const setAuthCookies = (
+  res: Response,
+  accessToken: string,
+  refreshToken: string,
+) =>
+  res
+    .cookie("accessToken", accessToken, {
+      ...authCookieOptions,
+      maxAge: ACCESS_TOKEN_TTL * 1000,
+    })
+    .cookie("refreshToken", refreshToken, {
+      ...authCookieOptions,
+      maxAge: REFRESH_TOKEN_TTL * 1000,
+    });
+
+// Clear access and refresh token cookies
+const clearAuthCookies = (res: Response) =>
+  res
+    .clearCookie("accessToken", authCookieOptions)
+    .clearCookie("refreshToken", authCookieOptions);
+
+// Returns decoded jwt tokens
+const verifySessionToken = (
+  token: string,
+  secret: string,
+  tokenType: "access" | "refresh",
+) => {
+  const decoded = jwt.verify(token, secret, { algorithms: ["HS256"] });
+  if (
+    typeof decoded === "string" ||
+    decoded.tokenType !== tokenType ||
+    typeof decoded.userId !== "string" ||
+    typeof decoded.sessionId !== "string" ||
+    !decoded.sessionId.startsWith("auth:session:")
+  ) {
+    return null;
+  }
+  return {
+    userId: decoded.userId,
+    sessionId: decoded.sessionId,
+  };
+};
 
 // redis otp key
 const getOtpKey = (email: string) => {
@@ -182,24 +252,16 @@ export const signup = async (req: Request, res: Response) => {
       throw error;
     }
 
-    // generate access token
-    const accessToken = jwt.sign({ userId: userResponseData.id }, jwtSecret, {
-      expiresIn: "1h",
-    });
+    // Create access and refresh token
+    const { accessToken, refreshToken } = await createAuthSession(
+      userResponseData.id,
+    );
 
     // send response
-    return res
-      .status(201)
-      .cookie("accessToken", accessToken, {
-        httpOnly: true,
-        sameSite: "strict",
-        maxAge: 60 * 60 * 1000,
-        secure: true,
-      })
-      .json({
-        message: "You are Signed Up successfully",
-        user: userResponseData,
-      });
+    return setAuthCookies(res.status(201), accessToken, refreshToken).json({
+      message: "You are Signed Up successfully",
+      user: userResponseData,
+    });
   } catch (error) {
     console.error(error);
     return res.status(500).json({
@@ -211,18 +273,15 @@ export const signup = async (req: Request, res: Response) => {
 // login controller
 export const login = async (req: Request, res: Response) => {
   try {
+    // Get form data
     const { email, password } = req.body;
 
-    if (!email || !password) {
-      return res.status(400).json({
-        message: "Email and password are required while login.",
-      });
-    }
-
+    // Find user by email
     const user = await prismaPg.user.findUnique({
       where: { email },
     });
 
+    // Check login credentials
     if (!user) {
       return res.status(400).json({
         message: "Invalid login credentials",
@@ -235,6 +294,7 @@ export const login = async (req: Request, res: Response) => {
       });
     }
 
+    // Verify password
     const isPasswordValid = await bcrypt.compare(password, user.password);
 
     if (!isPasswordValid) {
@@ -243,28 +303,20 @@ export const login = async (req: Request, res: Response) => {
       });
     }
 
-    const accessToken = jwt.sign({ userId: user.id }, jwtSecret, {
-      expiresIn: "1h",
-    });
+    // Create access and refresh token
+    const { accessToken, refreshToken } = await createAuthSession(user.id);
 
-    return res
-      .status(200)
-      .cookie("accessToken", accessToken, {
-        httpOnly: true,
-        sameSite: "strict",
-        maxAge: 60 * 60 * 1000,
-        secure: true,
-      })
-      .json({
-        message: "You are Logged In successfully",
-        user: {
-          id: user.id,
-          name: user.name,
-          username: user.username,
-          email: user.email,
-          avatarUrl: user.avatarUrl,
-        },
-      });
+    // Send response
+    return setAuthCookies(res.status(200), accessToken, refreshToken).json({
+      message: "You are Logged In successfully",
+      user: {
+        id: user.id,
+        name: user.name,
+        username: user.username,
+        email: user.email,
+        avatarUrl: user.avatarUrl,
+      },
+    });
   } catch (error) {
     console.error(error);
     return res.status(500).json({
@@ -287,15 +339,124 @@ export const authMe = (_: Request, res: Response) => {
   }
 };
 
-// logout
-export const logout = async (_: Request, res: Response) => {
+// refresh access token
+export const refreshAccessToken = async (req: Request, res: Response) => {
   try {
-    return res.status(200).clearCookie("accessToken").json({
+    const refreshToken = req.cookies?.refreshToken;
+    if (!refreshToken) {
+      return clearAuthCookies(res.status(401)).json({
+        message: "Please Login or Signup.",
+      });
+    }
+
+    // Verify refresh token
+    const claims = verifySessionToken(
+      refreshToken,
+      REFRESH_TOKEN_SECRET,
+      "refresh",
+    );
+    if (!claims) {
+      return clearAuthCookies(res.status(401)).json({
+        message: "Invalid refresh token. Please Login or Signup.",
+      });
+    }
+
+    const storedRefreshToken = await redis.get(claims.sessionId);
+    if (!storedRefreshToken || storedRefreshToken !== refreshToken) {
+      return clearAuthCookies(res.status(401)).json({
+        message: "Session expired. Please login again.",
+      });
+    }
+
+    // Check user id existence
+    const user = await prismaPg.user.findUnique({
+      where: { id: claims.userId },
+      select: { id: true },
+    });
+    if (!user) {
+      await redis.eval(
+        `
+        if redis.call("GET", KEYS[1]) == ARGV[1] then
+          return redis.call("DEL", KEYS[1])
+        end
+        return 0
+        `,
+        { keys: [claims.sessionId], arguments: [refreshToken] },
+      );
+      return clearAuthCookies(res.status(401)).json({
+        message: "Invalid refresh token. Please Login again.",
+      });
+    }
+
+    // Create new access and refresh token
+    const newSessionId = generateSessionId();
+    const newAccessToken = generateAccessToken(user.id, newSessionId);
+    const newRefreshToken = generateRefreshToken(user.id, newSessionId);
+
+    // Atomically move the session to a new key so concurrent/replayed requests cannot reuse it.
+    const rotated = await redis.eval(
+      `
+      if redis.call("GET", KEYS[1]) == ARGV[1] then
+        if redis.call("EXISTS", KEYS[2]) == 1 then
+          return 0
+        end
+        redis.call("SET", KEYS[2], ARGV[2], "EX", ARGV[3])
+        redis.call("DEL", KEYS[1])
+        return 1
+      end
+      return 0
+      `,
+      {
+        keys: [claims.sessionId, newSessionId],
+        arguments: [refreshToken, newRefreshToken, String(REFRESH_TOKEN_TTL)],
+      },
+    );
+    if (rotated !== 1) {
+      return clearAuthCookies(res.status(401)).json({
+        message: "Refresh token has already been used. Please login again.",
+      });
+    }
+
+    return setAuthCookies(
+      res.status(200),
+      newAccessToken,
+      newRefreshToken,
+    ).json({
+      message: "Token refreshed successfully",
+    });
+  } catch (error) {
+    if (error instanceof jwt.JsonWebTokenError) {
+      return clearAuthCookies(res.status(401)).json({
+        message: "Invalid or expired refresh token. Please login again.",
+      });
+    }
+    console.error("Refresh token error:", error);
+    return res.status(500).json({
+      message: "Unable refresh token.",
+    });
+  }
+};
+
+// logout
+export const logout = async (req: Request, res: Response) => {
+  try {
+    const refreshToken = req.cookies?.refreshToken;
+    const sessionId = verifySessionToken(
+      refreshToken,
+      REFRESH_TOKEN_SECRET,
+      "refresh",
+    )?.sessionId;
+
+    if (sessionId) {
+      await redis.del(sessionId);
+    }
+
+    return clearAuthCookies(res.status(200)).json({
       message: "You are logged out successfully",
     });
   } catch (error) {
     console.error(error);
-    return res.status(500).json({
+    return clearAuthCookies(res.status(500)).json({
       message: "An error occured while logout",
     });
   }

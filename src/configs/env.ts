@@ -1,11 +1,13 @@
 import "dotenv/config";
 
 export const PORT = process.env.PORT;
+export const NODE_ENV = process.env.NODE_ENV;
 export const DATABASE_URL = process.env.DATABASE_URL;
 export const FRONTEND_ORIGIN = process.env.FRONTEND_ORIGIN;
 
 // secret configs
-export const JWT_SECRET = process.env.JWT_SECRET;
+export const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET as string;
+export const REFRESH_TOKEN_SECRET = process.env.REFRESH_TOKEN_SECRET as string;
 
 // cloudinary configs
 export const CLOUDINARY_CLOUD_NAME = process.env.CLOUDINARY_CLOUD_NAME;

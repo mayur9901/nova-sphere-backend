@@ -3,6 +3,7 @@ import {
   authMe,
   login,
   logout,
+  refreshAccessToken,
   sendOtp,
   signup,
 } from "../controllers/auth.controllers.js";
@@ -20,6 +21,7 @@ const router = express.Router();
 router.post("/send-otp", validateSchema(sendOtpSchema), sendOtp);
 router.post("/signup", uploadAvatar, validateSchema(signupSchema), signup);
 router.post("/login", validateSchema(loginSchema), login);
+router.post("/refresh-token", refreshAccessToken);
 router.get("/logout", logout);
 router.get("/auth-user", authUser, authMe);
 

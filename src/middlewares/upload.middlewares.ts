@@ -2,7 +2,7 @@ import multer from "multer";
 
 const storage = multer.memoryStorage();
 
-const fileFilter: multer.Options["fileFilter"] = (req, file, cb) => {
+const fileFilter: multer.Options["fileFilter"] = (_, file, cb) => {
   const allowedMimeTypes = ["image/jpeg", "image/png", "image/webp"];
 
   if (!allowedMimeTypes.includes(file.mimetype)) {
