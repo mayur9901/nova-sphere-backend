@@ -6,6 +6,7 @@ import cors from "cors";
 // Custom modules
 import { prismaPg } from "./db/pg.db.js";
 import authRoutes from "./routes/auth.routes.js";
+import userRoutes from "./routes/user.routes.js";
 import { FRONTEND_ORIGIN } from "./configs/env.js";
 
 const app = express();
@@ -21,6 +22,7 @@ app.use(
 
 // Routes
 app.use("/api/auth", authRoutes);
+app.use("/api/user", userRoutes);
 
 // Home route
 app.get("/", (req: Request, res: Response) => {

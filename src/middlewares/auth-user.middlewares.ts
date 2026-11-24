@@ -1,7 +1,11 @@
-import type { NextFunction, Request, Response } from "express";
+import type { NextFunction, Request as ExpressReqest, Response } from "express";
 import { ACCESS_TOKEN_SECRET } from "../configs/env.js";
 import { redis } from "../configs/redis.js";
 import jwt from "jsonwebtoken";
+
+interface Request extends ExpressReqest {
+  userId?: string;
+}
 
 export const authUser = async (
   req: Request,
@@ -37,6 +41,7 @@ export const authUser = async (
         message: "Session expired. Please Login again.",
       });
     }
+    req.userId = decoded.userId;
 
     next();
   } catch (error) {
