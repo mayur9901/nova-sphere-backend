@@ -12,17 +12,105 @@ datasource db {
   provider = "postgresql"
 }
 
-model User {
-  id             String    @id @default(uuid()) @db.Uuid
-  name           String
-  username       String    @unique
-  avatarUrl      String?   @map("avatar_url")
-  avatarPublicId String?   @map("avatar_public_id")
-  email          String    @unique
-  password       String?
-  lastSeen       DateTime? @map("last_seen") @db.Timestamptz(3)
-  createdAt      DateTime  @default(now()) @map("created_at")
+// chat type
+enum ChatType {
+  private
+  group
+}
 
-  @@index([username])
+// user roles
+enum UserRole {
+  member
+  admin
+}
+
+// message type
+enum MessageType {
+  text
+  file
+}
+
+// user model
+model User {
+  id             String        @id @default(uuid()) @db.Uuid
+  name           String
+  username       String        @unique
+  avatarUrl      String?       @map("avatar_url")
+  avatarPublicId String?       @map("avatar_public_id")
+  email          String        @unique
+  password       String?
+  lastSeen       DateTime?     @map("last_seen") @db.Timestamptz(3)
+  createdAt      DateTime      @default(now()) @map("created_at")
+  chats          Chat[]
+  chatMembers    ChatMember[]
+  messages       Message[]
+  messageReads   MessageRead[]
+
   @@map("users")
+}
+
+// chat model
+model Chat {
+  id             String   @id @default(uuid()) @db.Uuid
+  type           ChatType
+  groupName      String?  @map("group_name")
+  groupAvatarUrl String?  @map("group_avatar_url")
+  createdBy      String?  @map("created_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  userId User? @relation(fields: [createdBy], references: [id])
+
+  chatMembers ChatMember[]
+  messages    Message[]
+
+  @@index([createdBy])
+  @@map("chats")
+}
+
+// chat members model
+model ChatMember {
+  userId   String    @map("user_id") @db.Uuid
+  chatId   String    @map("chat_id") @db.Uuid
+  role     UserRole? @default(member)
+  joinedAt DateTime? @default(now()) @map("joined_at")
+  leftAt   DateTime? @map("left_at")
+
+  user User @relation(fields: [userId], references: [id])
+  chat Chat @relation(fields: [chatId], references: [id])
+
+  @@id([userId, chatId])
+  @@index([chatId])
+  @@map("chat_members")
+}
+
+// messages model
+model Message {
+  id        String      @id @default(uuid()) @db.Uuid
+  chatId    String      @map("chat_id") @db.Uuid
+  senderId  String      @map("sender_id") @db.Uuid
+  content   String
+  type      MessageType
+  createdAt DateTime    @default(now()) @map("created_at")
+
+  user         User          @relation(fields: [senderId], references: [id])
+  chat         Chat          @relation(fields: [chatId], references: [id])
+  messageReads MessageRead[]
+
+  @@index([chatId, createdAt])
+  @@map("messages")
+}
+
+// message reads models
+model MessageRead {
+  messageId String   @map("message_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  readAt    DateTime
+
+  user    User    @relation(fields: [userId], references: [id])
+  message Message @relation(fields: [messageId], references: [id])
+
+  @@id([messageId, userId])
+  @@index([userId])
+  @@map("message_reads")
 }

@@ -1,7 +1,13 @@
+import { createServer } from "node:http";
 import { app } from "./app.js";
 import { prismaPg } from "./db/pg.db.js";
-import { PORT } from "./configs/env.js";
+import { FRONTEND_ORIGIN, PORT } from "./configs/env.js";
 import { connectRedis } from "./configs/redis.js";
+import { initializeSocket } from "./socket.js";
+
+const httpServer = createServer(app);
+
+initializeSocket(httpServer, FRONTEND_ORIGIN);
 
 // Prisma pg db connection
 (async () => {
@@ -19,6 +25,6 @@ import { connectRedis } from "./configs/redis.js";
 })();
 
 // Start the server
-app.listen(PORT || 5000, () => {
+httpServer.listen(PORT || 8000, () => {
   console.log(`Server running at http://localhost:${PORT}`);
 });
