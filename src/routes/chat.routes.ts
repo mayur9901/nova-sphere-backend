@@ -1,6 +1,8 @@
 import express from "express";
 import { authUser } from "../middlewares/auth-user.middlewares.js";
 import {
+  addNewMessageRead,
+  getChats,
   getPrivateChatInfo,
   getPrivateChatInfoByChatId,
   searchUser,
@@ -24,5 +26,7 @@ router.post(
   validateSchema(messageValidationSchema),
   sendMessage,
 );
+router.get("/get-chats", authUser, getChats);
+router.post("/add-new-message-read", authUser, addNewMessageRead);
 
 export default router;

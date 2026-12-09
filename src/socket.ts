@@ -1,10 +1,10 @@
 import type { Server as HttpServer } from "node:http";
 import jwt from "jsonwebtoken";
 import { Server } from "socket.io";
-import { z } from "zod";
 import { ACCESS_TOKEN_SECRET } from "./configs/env.js";
 import { redis } from "./configs/redis.js";
 import { prismaPg } from "./db/pg.db.js";
+import { isValidUUID } from "./utils/validations/index.js";
 
 let io: Server | undefined;
 
@@ -67,7 +67,7 @@ export const initializeSocket = (
 
   io.on("connection", (socket) => {
     socket.on("join-chat", async (chatId: unknown) => {
-      if (typeof chatId !== "string" || !z.uuid().safeParse(chatId).success) {
+      if (typeof chatId !== "string" || !isValidUUID(chatId)) {
         socket.emit("chat-error", {
           message: "A valid chatId is required.",
         });
@@ -101,6 +101,18 @@ export const initializeSocket = (
           chatId,
           message: "Unable to join chat.",
         });
+      }
+    });
+
+    socket.on("leave-chat", async (chatId: unknown) => {
+      if (typeof chatId !== "string" || !isValidUUID(chatId)) {
+        return;
+      }
+
+      try {
+        await socket.leave(chatId);
+      } catch (error) {
+        console.error("Leaving chat room failed:", error);
       }
     });
   });

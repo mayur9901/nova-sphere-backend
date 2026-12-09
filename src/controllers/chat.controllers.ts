@@ -1,7 +1,7 @@
 import { Request as ExpressReqest, Response } from "express";
-import { z } from "zod";
 import { prismaPg } from "../db/pg.db.js";
 import { getSocketServer } from "../socket.js";
+import { isValidUUID } from "../utils/validations/index.js";
 
 interface Request extends ExpressReqest {
   userId?: string;
@@ -65,16 +65,13 @@ export const getPrivateChatInfo = async (req: Request, res: Response) => {
     const recipientId = req.body?.recipientId;
 
     // check valid id
-    if (!userId || !z.uuid().safeParse(userId).success) {
+    if (!userId || !isValidUUID(userId)) {
       return res.status(401).json({
         message: "Authenticated user is invalid.",
       });
     }
 
-    if (
-      typeof recipientId !== "string" ||
-      !z.uuid().safeParse(recipientId).success
-    ) {
+    if (typeof recipientId !== "string" || !isValidUUID(recipientId)) {
       return res.status(400).json({
         message: "A valid recipientId is required.",
       });
@@ -158,13 +155,13 @@ export const getPrivateChatInfoByChatId = async (
   try {
     const userId = req.userId;
     const chatId = req.body?.chatId;
-    if (!userId || !z.uuid().safeParse(userId).success) {
+    if (!userId || !isValidUUID(userId)) {
       return res.status(401).json({
         message: "Authenticated user is invalid.",
       });
     }
 
-    if (typeof chatId !== "string" || !z.uuid().safeParse(chatId).success) {
+    if (typeof chatId !== "string" || !isValidUUID(chatId)) {
       return res.status(400).json({
         message: "A valid chatId is required.",
       });
@@ -174,7 +171,7 @@ export const getPrivateChatInfoByChatId = async (
       where: {
         id: chatId,
         type: "private",
-        chatMembers: { some: { userId } },
+        chatMembers: { some: { userId, leftAt: null } },
       },
       select: {
         id: true,
@@ -223,6 +220,34 @@ export const getPrivateChatInfoByChatId = async (
       });
     }
 
+    // Find and add unread messages to message reads table
+    const unreadMessages = await prismaPg.message.findMany({
+      where: {
+        senderId: { not: userId },
+        chatId,
+        messageReads: {
+          none: {
+            userId,
+          },
+        },
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    const unreadMessagesToStore = unreadMessages.map((msg) => ({
+      messageId: msg.id,
+      userId: userId,
+    }));
+
+    await prismaPg.messageRead.createMany({
+      data: unreadMessagesToStore,
+      skipDuplicates: true,
+    });
+
+    getSocketServer().to(chatId).emit("message-read", { chatId });
+
     const recipientUser = chat.chatMembers[0].user;
     const { chatMembers: _chatMembers, messages, ...chatInfo } = chat;
 
@@ -246,13 +271,13 @@ export const sendMessage = async (req: Request, res: Response) => {
     const { content, type, chatId } = req.body;
     const userId = req.userId;
 
-    if (!userId || !z.uuid().safeParse(userId).success) {
+    if (!userId || !isValidUUID(userId)) {
       return res.status(401).json({
         message: "You are not authorised to send message.",
       });
     }
 
-    if (typeof chatId !== "string" || !z.uuid().safeParse(chatId).success) {
+    if (typeof chatId !== "string" || !isValidUUID(chatId)) {
       return res.status(400).json({
         message: "A valid chatId is required.",
       });
@@ -274,13 +299,22 @@ export const sendMessage = async (req: Request, res: Response) => {
       });
     }
 
-    const message = await prismaPg.message.create({
-      data: {
-        content,
-        type,
-        chatId,
-        senderId: userId,
-      },
+    const message = await prismaPg.$transaction(async (tx) => {
+      const createdMessage = await tx.message.create({
+        data: {
+          content,
+          type,
+          chatId,
+          senderId: userId,
+        },
+      });
+
+      await tx.chat.update({
+        where: { id: chatId },
+        data: { updatedAt: new Date() },
+      });
+
+      return createdMessage;
     });
 
     const data = {
@@ -302,6 +336,129 @@ export const sendMessage = async (req: Request, res: Response) => {
     console.error(error);
     return res.status(500).json({
       message: "An error accured while sending message.",
+    });
+  }
+};
+
+// Create message reades
+export const addNewMessageRead = async (req: Request, res: Response) => {
+  try {
+    const userId = req.userId;
+    const { messageId } = req.body;
+
+    if (
+      typeof messageId !== "string" ||
+      typeof userId !== "string" ||
+      !isValidUUID(userId) ||
+      !isValidUUID(messageId)
+    ) {
+      return res.status(400).json({
+        message: "Missing user id or message id.",
+      });
+    }
+
+    await prismaPg.messageRead.create({
+      data: {
+        messageId,
+        userId,
+      },
+    });
+
+    return res.status(200).json({
+      message: "Message read created successfully.",
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({
+      message: "An error occurred while creating message read.",
+    });
+  }
+};
+
+// Get chats
+export const getChats = async (req: Request, res: Response) => {
+  try {
+    const userId = req.userId;
+
+    if (!userId) {
+      return res.status(400).json({
+        message: "Invalid user id.",
+      });
+    }
+
+    const chats = await prismaPg.chat.findMany({
+      where: {
+        chatMembers: {
+          some: {
+            userId,
+            leftAt: null,
+          },
+        },
+        messages: {
+          some: {},
+        },
+      },
+      select: {
+        id: true,
+        type: true,
+        groupName: true,
+        groupAvatarUrl: true,
+        createdBy: true,
+        createdAt: true,
+        updatedAt: true,
+        chatMembers: {
+          where: { userId: { not: userId } },
+          select: {
+            user: {
+              select: {
+                id: true,
+                name: true,
+                username: true,
+                avatarUrl: true,
+              },
+            },
+          },
+        },
+        _count: {
+          select: {
+            messages: {
+              where: {
+                senderId: { not: userId },
+                messageReads: { none: { userId } },
+              },
+            },
+          },
+        },
+      },
+      orderBy: { updatedAt: "desc" },
+    });
+
+    const chatsWithDisplayInfo = chats.map((chat) => {
+      const otherUser =
+        chat.type === "private" ? chat.chatMembers[0]?.user : undefined;
+
+      return {
+        ...chat,
+        name:
+          chat.type === "group" ? chat.groupName : (otherUser?.name ?? null),
+        avatarUrl:
+          chat.type === "group"
+            ? chat.groupAvatarUrl
+            : (otherUser?.avatarUrl ?? null),
+        username:
+          chat.type === "private" ? (otherUser?.username ?? null) : null,
+        unreadMessagesCount: chat._count.messages,
+      };
+    });
+
+    return res.status(200).json({
+      message: "Chats fetched successfully.",
+      chats: chatsWithDisplayInfo,
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({
+      message: "An error accured while get chats.",
     });
   }
 };

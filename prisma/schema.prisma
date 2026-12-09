@@ -105,12 +105,13 @@ model Message {
 model MessageRead {
   messageId String   @map("message_id") @db.Uuid
   userId    String   @map("user_id") @db.Uuid
-  readAt    DateTime
+  readAt    DateTime @default(now()) @map("read_at")
 
   user    User    @relation(fields: [userId], references: [id])
   message Message @relation(fields: [messageId], references: [id])
 
   @@id([messageId, userId])
   @@index([userId])
+  @@index([userId, readAt])
   @@map("message_reads")
 }
