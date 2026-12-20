@@ -7,7 +7,6 @@ import {
   uploadCloudinaryMessageAttachments,
 } from "../services/cloudinary/message-attachments.js";
 import { MessageType } from "../generated/prisma/enums.js";
-import { error } from "node:console";
 
 interface Request extends ExpressReqest {
   userId?: string;
