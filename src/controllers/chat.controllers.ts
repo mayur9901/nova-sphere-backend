@@ -2,6 +2,12 @@ import { Request as ExpressReqest, Response } from "express";
 import { prismaPg } from "../db/pg.db.js";
 import { getSocketServer } from "../socket.js";
 import { isValidUUID } from "../utils/validations/index.js";
+import {
+  deleteCloudinaryMessageAttachment,
+  uploadCloudinaryMessageAttachments,
+} from "../services/cloudinary/message-attachments.js";
+import { MessageType } from "../generated/prisma/enums.js";
+import { error } from "node:console";
 
 interface Request extends ExpressReqest {
   userId?: string;
@@ -202,6 +208,18 @@ export const getPrivateChatInfoByChatId = async (
             content: true,
             type: true,
             createdAt: true,
+            messageAttachments: {
+              select: {
+                id: true,
+                fileUrl: true,
+                publicId: true,
+                fileName: true,
+                mimeType: true,
+                resourceType: true,
+                fileSize: true,
+                createdAt: true,
+              },
+            },
           },
         },
       },
@@ -267,9 +285,21 @@ export const getPrivateChatInfoByChatId = async (
 
 // send message
 export const sendMessage = async (req: Request, res: Response) => {
+  const uploadedFiles: Array<{
+    publicId: string;
+    resourceType: string;
+  }> = [];
+
   try {
-    const { content, type, chatId } = req.body;
+    const { content, chatId } = req.body;
     const userId = req.userId;
+    const files = (req.files ?? []) as Express.Multer.File[];
+
+    if (!content && files.length === 0) {
+      return res.status(400).json({
+        message: "Message content or attachments are required.",
+      });
+    }
 
     if (!userId || !isValidUUID(userId)) {
       return res.status(401).json({
@@ -299,13 +329,45 @@ export const sendMessage = async (req: Request, res: Response) => {
       });
     }
 
+    const attachments = await Promise.all(
+      files.map(async (file) => {
+        const uploaded = await uploadCloudinaryMessageAttachments(file.buffer);
+        uploadedFiles.push({
+          publicId: uploaded.public_id,
+          resourceType: uploaded.resource_type,
+        });
+
+        return {
+          fileUrl: uploaded.url,
+          publicId: uploaded.public_id,
+          fileName: file.originalname,
+          mimeType: file.mimetype,
+          resourceType: uploaded.resource_type,
+          fileSize: String(file.size),
+        };
+      }),
+    );
+
+    const messageType =
+      attachments.length === 0
+        ? MessageType.text
+        : content?.trim()
+          ? MessageType.mixed
+          : MessageType.file;
+
     const message = await prismaPg.$transaction(async (tx) => {
       const createdMessage = await tx.message.create({
         data: {
-          content,
-          type,
+          content: content?.trim() || null,
+          type: messageType,
           chatId,
           senderId: userId,
+          messageAttachments: {
+            createMany: { data: attachments },
+          },
+        },
+        include: {
+          messageAttachments: true,
         },
       });
 
@@ -324,6 +386,7 @@ export const sendMessage = async (req: Request, res: Response) => {
       content: message.content,
       senderId: message.senderId,
       createdAt: message.createdAt,
+      messageAttachments: message.messageAttachments,
     };
 
     getSocketServer().to(chatId).emit("new-message", data);
@@ -334,6 +397,13 @@ export const sendMessage = async (req: Request, res: Response) => {
     });
   } catch (error) {
     console.error(error);
+
+    await Promise.allSettled(
+      uploadedFiles.map((file) =>
+        deleteCloudinaryMessageAttachment(file.publicId, file.resourceType),
+      ),
+    );
+
     return res.status(500).json({
       message: "An error accured while sending message.",
     });
@@ -459,6 +529,236 @@ export const getChats = async (req: Request, res: Response) => {
     console.error(error);
     return res.status(500).json({
       message: "An error accured while get chats.",
+    });
+  }
+};
+
+// Delete message
+export const deleteMessage = async (req: Request, res: Response) => {
+  try {
+    const { messageId } = req.body;
+    const userId = req.userId;
+
+    if (typeof userId !== "string" || !isValidUUID(userId)) {
+      return res.status(401).json({
+        message: "Authentication required.",
+      });
+    }
+
+    if (typeof messageId !== "string" || !isValidUUID(messageId)) {
+      return res.status(400).json({
+        message: "Invalid fileId or messageId.",
+      });
+    }
+
+    // Get message from database
+    const message = await prismaPg.message.findFirst({
+      where: { id: messageId },
+      select: {
+        id: true,
+        senderId: true,
+        chatId: true,
+        messageAttachments: {
+          select: {
+            publicId: true,
+            resourceType: true,
+          },
+        },
+      },
+    });
+
+    if (!message) {
+      return res.status(404).json({
+        message: "Message with this message id not found.",
+      });
+    }
+
+    if (userId !== message?.senderId) {
+      return res.status(403).json({
+        message: "You are not authorized to delete this message.",
+      });
+    }
+
+    // Delete message
+    await prismaPg.message.delete({
+      where: { id: messageId },
+    });
+
+    // Delete message attachments
+    try {
+      const deletionResults = await Promise.allSettled(
+        message.messageAttachments.map((attachment) =>
+          deleteCloudinaryMessageAttachment(
+            attachment.publicId,
+            attachment.resourceType,
+          ),
+        ),
+      );
+
+      if (deletionResults.some((result) => result.status === "rejected")) {
+        throw new Error("Failed to delete some attachments from Cloudinary.");
+      }
+    } catch (error) {
+      console.error("Cloudinary deletation failed: ", {
+        attachments: message.messageAttachments,
+        error,
+      });
+    }
+
+    // Socket event
+    getSocketServer().to(message.chatId).emit("message-deleted", {
+      messageId,
+      chatId: message.chatId,
+    });
+
+    // Response
+    return res.status(200).json({
+      message: "Message deleted successfully.",
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({
+      message: "An error accured while deleting message.",
+    });
+  }
+};
+
+// Delete message file
+export const deleteMessageFile = async (req: Request, res: Response) => {
+  try {
+    const { fileId, messageId } = req.body;
+    const userId = req.userId;
+
+    if (!isValidUUID(userId)) {
+      return res.status(401).json({
+        message: "Authentication required.",
+      });
+    }
+
+    if (!isValidUUID(fileId) || !isValidUUID(messageId)) {
+      return res.status(400).json({
+        message: "Invalid fileId or messageId.",
+      });
+    }
+
+    // Find attachment
+    const attachment = await prismaPg.messageAttachment.findFirst({
+      where: {
+        id: fileId,
+        messageId,
+      },
+      select: {
+        id: true,
+        publicId: true,
+        resourceType: true,
+        message: {
+          select: {
+            id: true,
+            senderId: true,
+            chatId: true,
+            type: true,
+            content: true,
+            _count: {
+              select: {
+                messageAttachments: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!attachment) {
+      return res.status(404).json({
+        message: "Attachment not found.",
+      });
+    }
+
+    // Get message from attachment
+    const message = attachment.message;
+
+    if (attachment?.message.senderId !== userId) {
+      return res.status(403).json({
+        message: "You are not allowed to delete this file.",
+      });
+    }
+
+    // Delete attachments from database
+    const deleteFile = async (): Promise<
+      "message-deleted" | "file-deleted"
+    > => {
+      if (
+        message?._count.messageAttachments === 1 &&
+        message?.type === MessageType.file
+      ) {
+        await prismaPg.message.delete({
+          where: { id: messageId },
+        });
+
+        return "message-deleted";
+      } else if (
+        message?._count.messageAttachments === 1 &&
+        message.type === MessageType.mixed
+      ) {
+        await prismaPg.$transaction(async (tx) => {
+          await tx.messageAttachment.delete({
+            where: { id: fileId },
+          });
+
+          await tx.message.update({
+            where: { id: messageId },
+            data: { type: MessageType.text },
+          });
+        });
+
+        return "file-deleted";
+      } else {
+        await prismaPg.messageAttachment.delete({
+          where: { id: fileId },
+        });
+
+        return "file-deleted";
+      }
+    };
+
+    const deleteFileResult = await deleteFile();
+
+    // Delete files from cloudinary
+    try {
+      await deleteCloudinaryMessageAttachment(
+        attachment.publicId,
+        attachment.resourceType,
+      );
+    } catch (error) {
+      console.error("cloudinary attachment failed.", {
+        fileId,
+        publicId: attachment.publicId,
+        error,
+      });
+    }
+
+    // Socket events
+    if (deleteFileResult === "message-deleted") {
+      getSocketServer().to(message.chatId).emit("message-deleted", {
+        messageId,
+        chatId: message.chatId,
+      });
+    }
+
+    if (deleteFileResult === "file-deleted") {
+      getSocketServer()
+        .to(message?.chatId!)
+        .emit("file-deleted", { fileId, messageId, chatId: message?.chatId });
+    }
+
+    // Response
+    return res.status(200).json({
+      message: "File deleted successfully.",
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({
+      message: "An Error accured while delete file.",
     });
   }
 };

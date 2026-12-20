@@ -34,6 +34,8 @@ export const uploadCloudinaryAvatar = async (
   });
 };
 
-export const deleteCloudinaryAvatar = async (publicId: string): Promise<void> => {
+export const deleteCloudinaryAvatar = async (
+  publicId: string,
+): Promise<void> => {
   await cloudinary.uploader.destroy(publicId);
 };
