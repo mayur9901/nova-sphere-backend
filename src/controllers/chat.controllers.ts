@@ -195,6 +195,7 @@ export const getPrivateChatInfoByChatId = async (
                 name: true,
                 username: true,
                 avatarUrl: true,
+                lastSeen: true,
               },
             },
           },

@@ -5,6 +5,8 @@ import { ACCESS_TOKEN_SECRET } from "./configs/env.js";
 import { redis } from "./configs/redis.js";
 import { prismaPg } from "./db/pg.db.js";
 import { isValidUUID } from "./utils/validations/index.js";
+import { addUserSocket, removeUserSocket } from "./utils/presence.js";
+import { broadcastUserStatus } from "./utils/broadcast-presence.js";
 
 let io: Server | undefined;
 
@@ -65,7 +67,23 @@ export const initializeSocket = (
     }
   });
 
-  io.on("connection", (socket) => {
+  io.on("connection", async (socket) => {
+    const userId = socket.data.userId;
+    try {
+      const isFirstConnection = await addUserSocket(userId, socket.id);
+
+      if (isFirstConnection) {
+        await prismaPg.user.update({
+          where: { id: userId },
+          data: { lastSeen: null },
+        });
+
+        await broadcastUserStatus(userId, null);
+      }
+    } catch (error) {
+      console.error(error);
+    }
+    // Join chat room
     socket.on("join-chat", async (chatId: unknown) => {
       if (typeof chatId !== "string" || !isValidUUID(chatId)) {
         socket.emit("chat-error", {
@@ -104,6 +122,7 @@ export const initializeSocket = (
       }
     });
 
+    // Leave chat room
     socket.on("leave-chat", async (chatId: unknown) => {
       if (typeof chatId !== "string" || !isValidUUID(chatId)) {
         return;
@@ -113,6 +132,26 @@ export const initializeSocket = (
         await socket.leave(chatId);
       } catch (error) {
         console.error("Leaving chat room failed:", error);
+      }
+    });
+
+    // Disconnect user
+    socket.on("disconnect", async (reason: unknown) => {
+      try {
+        const isLastConnection = await removeUserSocket(userId, socket.id);
+
+        if (isLastConnection) {
+          const lastSeen = new Date();
+
+          await prismaPg.user.update({
+            where: { id: userId },
+            data: { lastSeen },
+          });
+
+          await broadcastUserStatus(userId, lastSeen);
+        }
+      } catch (error) {
+        console.error(error);
       }
     });
   });
