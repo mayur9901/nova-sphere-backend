@@ -6,7 +6,12 @@ import {
   deleteCloudinaryMessageAttachment,
   uploadCloudinaryMessageAttachments,
 } from "../services/cloudinary/message-attachments.js";
-import { MessageType } from "../generated/prisma/enums.js";
+import { ChatType, MessageType, UserRole } from "../generated/prisma/enums.js";
+import {
+  deleteCloudinaryAvatar,
+  uploadCloudinaryAvatar,
+} from "../services/cloudinary/avatar.js";
+import { createGroupValidationSchema } from "../utils/validations/chat.validations.js";
 
 interface Request extends ExpressReqest {
   userId?: string;
@@ -152,11 +157,8 @@ export const getPrivateChatInfo = async (req: Request, res: Response) => {
   }
 };
 
-// get private chat info by chatId
-export const getPrivateChatInfoByChatId = async (
-  req: Request,
-  res: Response,
-) => {
+// get chat info by chatId
+export const getChatInfoByChatId = async (req: Request, res: Response) => {
   try {
     const userId = req.userId;
     const chatId = req.body?.chatId;
@@ -175,7 +177,6 @@ export const getPrivateChatInfoByChatId = async (
     const chat = await prismaPg.chat.findFirst({
       where: {
         id: chatId,
-        type: "private",
         chatMembers: { some: { userId, leftAt: null } },
       },
       select: {
@@ -187,7 +188,6 @@ export const getPrivateChatInfoByChatId = async (
         createdAt: true,
         updatedAt: true,
         chatMembers: {
-          where: { userId: { not: userId } },
           select: {
             user: {
               select: {
@@ -198,6 +198,7 @@ export const getPrivateChatInfoByChatId = async (
                 lastSeen: true,
               },
             },
+            role: true,
           },
         },
         messages: {
@@ -231,7 +232,7 @@ export const getPrivateChatInfoByChatId = async (
       });
     }
 
-    if (chat.chatMembers.length !== 1) {
+    if (chat.chatMembers.length !== 2 && chat.type === ChatType.private) {
       console.error("Private chat must have exactly two members.", { chatId });
       return res.status(409).json({
         message: "Private chat membership is invalid.",
@@ -266,14 +267,25 @@ export const getPrivateChatInfoByChatId = async (
 
     getSocketServer().to(chatId).emit("message-read", { chatId });
 
-    const recipientUser = chat.chatMembers[0].user;
-    const { chatMembers: _chatMembers, messages, ...chatInfo } = chat;
+    const privateRecipientUser = chat.chatMembers.filter(
+      (member) => member.user.id !== userId,
+    );
+
+    const recipientUser =
+      chat.type === ChatType.private
+        ? privateRecipientUser[0].user
+        : {
+            name: chat.groupName,
+            avatarUrl: chat.groupAvatarUrl,
+          };
+    const { chatMembers, messages, ...chatInfo } = chat;
 
     return res.status(200).json({
       message: "Private chat info sent.",
-      chat: chatInfo,
+      chat: { ...chatInfo, members: chatMembers.length },
       messages,
       recipientUser,
+      chatMembers,
     });
   } catch (error) {
     console.error(error);
@@ -464,9 +476,16 @@ export const getChats = async (req: Request, res: Response) => {
             leftAt: null,
           },
         },
-        messages: {
-          some: {},
-        },
+        OR: [
+          {
+            updatedAt: {
+              gt: prismaPg.chat.fields.createdAt,
+            },
+          },
+          {
+            type: ChatType.group,
+          },
+        ],
       },
       select: {
         id: true,
@@ -759,6 +778,151 @@ export const deleteMessageFile = async (req: Request, res: Response) => {
     console.error(error);
     return res.status(500).json({
       message: "An Error accured while delete file.",
+    });
+  }
+};
+
+// Create group
+export const createGroup = async (req: Request, res: Response) => {
+  const groupAvatar: { url: string | null; publicId: string | null } = {
+    url: null,
+    publicId: null,
+  };
+
+  try {
+    const userId = req.userId;
+    const groupAvatarFile = req.file;
+
+    // Validate group name and group members
+    let parsedGroupMembers;
+    try {
+      parsedGroupMembers = JSON.parse(req.body.groupMembers);
+    } catch (error) {
+      return res.status(400).json({
+        message: "Invalid group members format.",
+      });
+    }
+
+    const result = createGroupValidationSchema.safeParse({
+      groupName: req.body.groupName,
+      groupMembers: parsedGroupMembers,
+    });
+
+    if (!result.success) {
+      return res.status(400).json({
+        message: "Invalid group details.",
+        errors: result.error.flatten(),
+      });
+    }
+
+    const { groupName, groupMembers } = result.data;
+
+    // Verify userId
+    if (typeof userId !== "string" || !isValidUUID(userId)) {
+      return res.status(401).json({
+        message: "Authentication required.",
+      });
+    }
+
+    // Verify maximum group members
+    if (groupMembers.length > 99) {
+      return res.status(400).json({
+        message: "Only 100 members are allowed in a group.",
+      });
+    }
+
+    // Verify duplicate group members
+    if (new Set(groupMembers).size !== groupMembers.length) {
+      return res.status(400).json({
+        message: "Duplicate group members are not allowed.",
+      });
+    }
+
+    // Group creator cannot be admin and member at the same time
+    if (groupMembers.includes(userId)) {
+      return res.status(400).json({
+        message: "You cannot add yourself as another group member.",
+      });
+    }
+
+    // Check user and group members exist in database
+    const users = await prismaPg.user.findMany({
+      where: {
+        id: {
+          in: [userId, ...groupMembers],
+        },
+      },
+      select: { id: true, name: true, username: true, avatarUrl: true },
+    });
+
+    const existingUserIds = new Set(users.map(({ id }) => id));
+    if (!existingUserIds.has(userId)) {
+      return res.status(401).json({
+        message: "Authenticated user no longer exists.",
+      });
+    }
+
+    const isMissingMember = groupMembers.some((id) => !existingUserIds.has(id));
+
+    if (isMissingMember) {
+      return res.status(404).json({
+        message: "Some users not found.",
+      });
+    }
+
+    // Uplaod avatar in cloudinary
+    if (groupAvatarFile) {
+      const uploadedImage = await uploadCloudinaryAvatar(
+        groupAvatarFile.buffer,
+      );
+      groupAvatar.url = uploadedImage.secure_url;
+      groupAvatar.publicId = uploadedImage.public_id;
+    }
+
+    // Create chat
+    const chat = await prismaPg.chat.create({
+      data: {
+        type: ChatType.group,
+        groupName: groupName.trim(),
+        groupAvatarUrl: groupAvatar.url,
+        groupAvatarPublicId: groupAvatar.publicId,
+        createdBy: userId,
+        chatMembers: {
+          createMany: {
+            data: [
+              { userId, role: UserRole.admin, joinedAt: new Date() },
+              ...groupMembers.map((id) => ({
+                userId: id,
+                role: UserRole.member,
+                joinedAt: new Date(),
+              })),
+            ],
+          },
+        },
+      },
+    });
+
+    // Response
+    return res.status(201).json({
+      message: "Group created successfully.",
+      chat,
+    });
+  } catch (error) {
+    console.error(error);
+
+    try {
+      if (groupAvatar.publicId) {
+        await deleteCloudinaryAvatar(groupAvatar.publicId);
+      }
+    } catch (error) {
+      console.error("Error accured while delete cloudinary avatar: ", {
+        publicId: groupAvatar.publicId,
+        error,
+      });
+    }
+
+    return res.status(500).json({
+      message: "An error accured while creating group.",
     });
   }
 };

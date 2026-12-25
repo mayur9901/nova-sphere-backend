@@ -2,23 +2,25 @@ import express from "express";
 import { authUser } from "../middlewares/auth-user.middlewares.js";
 import {
   addNewMessageRead,
+  createGroup,
   deleteMessage,
   deleteMessageFile,
   getChats,
   getPrivateChatInfo,
-  getPrivateChatInfoByChatId,
+  getChatInfoByChatId,
   searchUser,
   sendMessage,
 } from "../controllers/chat.controllers.js";
 import { validateSchema } from "../middlewares/validation.middleware.js";
 import { messageValidationSchema } from "../utils/validations/chat.validations.js";
 import { uploadMessageFiles } from "../middlewares/upload-message-files.middlewar.js";
+import { uploadAvatar } from "../middlewares/upload.middlewares.js";
 
 const router = express.Router();
 
 router.get("/search", authUser, searchUser);
 router.post("/get-private-chat", authUser, getPrivateChatInfo);
-router.post("/get-private-chat-by-id", authUser, getPrivateChatInfoByChatId);
+router.post("/get-private-chat-by-id", authUser, getChatInfoByChatId);
 router.post(
   "/send-message",
   uploadMessageFiles,
@@ -30,5 +32,6 @@ router.get("/get-chats", authUser, getChats);
 router.post("/add-new-message-read", authUser, addNewMessageRead);
 router.delete("/delete-message", authUser, deleteMessage);
 router.delete("/delete-message-file", authUser, deleteMessageFile);
+router.post("/create-group", uploadAvatar, authUser, createGroup);
 
 export default router;

@@ -52,13 +52,14 @@ model User {
 
 // chat model
 model Chat {
-  id             String   @id @default(uuid()) @db.Uuid
-  type           ChatType
-  groupName      String?  @map("group_name")
-  groupAvatarUrl String?  @map("group_avatar_url")
-  createdBy      String?  @map("created_by") @db.Uuid
-  createdAt      DateTime @default(now()) @map("created_at")
-  updatedAt      DateTime @updatedAt @map("updated_at")
+  id                  String   @id @default(uuid()) @db.Uuid
+  type                ChatType
+  groupName           String?  @map("group_name")
+  groupAvatarUrl      String?  @map("group_avatar_url")
+  groupAvatarPublicId String?  @map("group_avatar_public_id")
+  createdBy           String?  @map("created_by") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
 
   userId User? @relation(fields: [createdBy], references: [id])
 
