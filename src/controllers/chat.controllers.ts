@@ -926,3 +926,117 @@ export const createGroup = async (req: Request, res: Response) => {
     });
   }
 };
+
+// Clear chat
+export const clearChat = async (req: Request, res: Response) => {
+  try {
+    const { chatId } = req.body;
+    const userId = req.userId;
+
+    // Verify chatId
+    if (typeof chatId !== "string" || !isValidUUID(chatId)) {
+      return res.status(400).json({
+        message: "Invalid chatId.",
+      });
+    }
+
+    // Verify userId
+    if (typeof userId !== "string" || !isValidUUID(userId)) {
+      return res.status(401).json({
+        message: "Authentication required.",
+      });
+    }
+
+    // Fetch chat
+    const chat = await prismaPg.chat.findFirst({
+      where: { id: chatId },
+      select: {
+        type: true,
+        chatMembers: {
+          where: { userId },
+          select: { role: true },
+        },
+        messages: {
+          select: {
+            messageAttachments: {
+              select: {
+                publicId: true,
+                resourceType: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!chat) {
+      return res.status(404).json({
+        message: "Chat not found.",
+      });
+    }
+
+    const membership = chat.chatMembers[0];
+
+    if (!membership) {
+      return res.status(403).json({
+        message: "You are not a member of this chat.",
+      });
+    }
+
+    // Verify group user role
+    if (
+      chat.type === ChatType.group &&
+      chat.chatMembers[0].role !== UserRole.admin
+    ) {
+      return res.status(400).json({
+        message: "Only admins can clear chat.",
+      });
+    }
+
+    // Delete messages
+    await prismaPg.message.deleteMany({
+      where: { chatId },
+    });
+
+    // Collect and delete Cloudinary attachments.
+    const deletionPromises = chat.messages.flatMap((msg) =>
+      msg.messageAttachments.map((file) =>
+        deleteCloudinaryMessageAttachment(file.publicId, file.resourceType),
+      ),
+    );
+
+    const deletionResults = await Promise.allSettled(deletionPromises);
+
+    const failedDeletions = deletionResults.filter(
+      (result) => result.status === "rejected",
+    );
+
+    if (failedDeletions.length > 0) {
+      console.error("Some Cloudinary files could not be deleted.", {
+        chatId,
+        failedCount: failedDeletions.length,
+        allAttachments: chat.messages.flatMap((msg) =>
+          msg.messageAttachments.map((file) => ({
+            publicId: file.publicId,
+            resourceType: file.resourceType,
+          })),
+        ),
+      });
+    }
+
+    // Socket event and response
+    getSocketServer().to(chatId).emit("clear-chat", { chatId });
+
+    return res.status(200).json({
+      message:
+        failedDeletions.length > 0
+          ? "Chat cleared, but some attachments could not be deleted."
+          : "Chat cleared successfully.",
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({
+      message: "An error accured while clear chat.",
+    });
+  }
+};

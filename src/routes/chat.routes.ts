@@ -10,6 +10,7 @@ import {
   getChatInfoByChatId,
   searchUser,
   sendMessage,
+  clearChat,
 } from "../controllers/chat.controllers.js";
 import { validateSchema } from "../middlewares/validation.middleware.js";
 import { messageValidationSchema } from "../utils/validations/chat.validations.js";
@@ -33,5 +34,6 @@ router.post("/add-new-message-read", authUser, addNewMessageRead);
 router.delete("/delete-message", authUser, deleteMessage);
 router.delete("/delete-message-file", authUser, deleteMessageFile);
 router.post("/create-group", uploadAvatar, authUser, createGroup);
+router.delete("/clear-chat", authUser, clearChat);
 
 export default router;
