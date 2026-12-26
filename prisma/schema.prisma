@@ -95,7 +95,7 @@ model Message {
   type      MessageType
   createdAt DateTime    @default(now()) @map("created_at")
 
-  user               User                @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  user               User                @relation(fields: [senderId], references: [id])
   chat               Chat                @relation(fields: [chatId], references: [id], onDelete: Cascade)
   messageReads       MessageRead[]
   messageAttachments MessageAttachment[]
