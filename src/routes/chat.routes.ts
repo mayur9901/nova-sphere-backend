@@ -11,6 +11,7 @@ import {
   searchUser,
   sendMessage,
   clearChat,
+  deleteGroup,
 } from "../controllers/chat.controllers.js";
 import { validateSchema } from "../middlewares/validation.middleware.js";
 import { messageValidationSchema } from "../utils/validations/chat.validations.js";
@@ -35,5 +36,6 @@ router.delete("/delete-message", authUser, deleteMessage);
 router.delete("/delete-message-file", authUser, deleteMessageFile);
 router.post("/create-group", uploadAvatar, authUser, createGroup);
 router.delete("/clear-chat", authUser, clearChat);
+router.delete("/delete-group", authUser, deleteGroup);
 
 export default router;
