@@ -1174,3 +1174,124 @@ export const deleteGroup = async (req: Request, res: Response) => {
     });
   }
 };
+
+// Change group member role
+export const changeGroupMemberRole = async (req: Request, res: Response) => {
+  try {
+    const { chatId, memberId, role } = req.body;
+    const userId = req.userId;
+
+    // Verify chat id and member id
+    if (
+      typeof chatId !== "string" ||
+      !isValidUUID(chatId) ||
+      typeof memberId !== "string" ||
+      !isValidUUID(memberId)
+    ) {
+      return res.status(400).json({
+        message: "Invalid chat id or member id",
+      });
+    }
+
+    // Verify user id
+    if (typeof userId !== "string" || !isValidUUID(userId)) {
+      return res.status(401).json({
+        message: "Authentication required.",
+      });
+    }
+
+    // Prevent user from changing its own role
+    if (userId === memberId) {
+      return res.status(400).json({
+        message: "You cannot change your own role.",
+      });
+    }
+
+    // Verify valid role
+    const isValidRole = role === UserRole.admin || role === UserRole.member;
+    if (!isValidRole) {
+      return res.status(400).json({
+        message: "Invalid role recived.",
+      });
+    }
+
+    // Fetch chat
+    const chat = await prismaPg.chat.findFirst({
+      where: { id: chatId },
+      select: {
+        type: true,
+        chatMembers: {
+          where: {
+            userId: { in: [userId, memberId] },
+            leftAt: null,
+          },
+          select: {
+            userId: true,
+            role: true,
+          },
+        },
+      },
+    });
+
+    if (!chat) {
+      return res.status(404).json({
+        message: "Group not found.",
+      });
+    }
+
+    // Verify chat type
+    if (chat.type !== ChatType.group) {
+      return res.status(400).json({
+        message: "This operation is only allowed in group chats.",
+      });
+    }
+
+    // Verify requester and target member roles
+    const requester = chat.chatMembers.find(
+      (member) => member.userId === userId,
+    );
+
+    const targetMember = chat.chatMembers.find(
+      (member) => member.userId === memberId,
+    );
+
+    if (requester?.role !== UserRole.admin) {
+      return res.status(403).json({
+        message: "You are not allowed to change member role.",
+      });
+    }
+
+    if (!targetMember) {
+      return res.status(404).json({
+        message: "Member not found.",
+      });
+    }
+
+    if (targetMember.role === role) {
+      return res.status(400).json({
+        message: "Member already has this role.",
+      });
+    }
+
+    // Change role
+    await prismaPg.chatMember.update({
+      where: {
+        userId_chatId: {
+          userId: memberId,
+          chatId: chatId,
+        },
+      },
+      data: { role },
+    });
+
+    // Response
+    return res.status(200).json({
+      message: "Group member role changed successfully.",
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({
+      message: "An error accured while changing member role.",
+    });
+  }
+};
