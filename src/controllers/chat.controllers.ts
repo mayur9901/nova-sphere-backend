@@ -1295,3 +1295,184 @@ export const changeGroupMemberRole = async (req: Request, res: Response) => {
     });
   }
 };
+
+// Add member in group
+export const addMemberInGroup = async (req: Request, res: Response) => {
+  try {
+    const { chatId, memberId } = req.body;
+    const userId = req.userId;
+
+    // Verify chat id and member id
+    if (
+      typeof chatId !== "string" ||
+      !isValidUUID(chatId) ||
+      typeof memberId !== "string" ||
+      !isValidUUID(memberId)
+    ) {
+      return res.status(400).json({
+        message: "Invalid chat id or member id",
+      });
+    }
+
+    // Verify user id
+    if (typeof userId !== "string" || !isValidUUID(userId)) {
+      return res.status(401).json({
+        message: "Authentication required.",
+      });
+    }
+
+    const chat = await prismaPg.chat.findFirst({
+      where: { id: chatId },
+      select: {
+        type: true,
+        chatMembers: {
+          where: { userId: { in: [userId, memberId] } },
+          select: {
+            userId: true,
+            role: true,
+            leftAt: true,
+          },
+        },
+        _count: {
+          select: {
+            chatMembers: {
+              where: { chatId, leftAt: null },
+            },
+          },
+        },
+      },
+    });
+
+    if (!chat) {
+      return res.status(404).json({
+        message: "Group not found.",
+      });
+    }
+
+    // Verify chat type
+    if (chat.type !== ChatType.group) {
+      return res.status(400).json({
+        message: "This operation is only allowed in group chats.",
+      });
+    }
+
+    // Verify requester and target member
+    const requester = chat.chatMembers.find(
+      (member) => member.userId === userId,
+    );
+
+    const targetMember = chat.chatMembers.find(
+      (member) => member.userId === memberId,
+    );
+
+    if (
+      !requester ||
+      requester.leftAt !== null ||
+      requester.role !== UserRole.admin
+    ) {
+      return res.status(403).json({
+        message: "You are not allowed add member.",
+      });
+    }
+
+    if (targetMember && targetMember.leftAt === null) {
+      return res.status(400).json({
+        message: "This member already exist.",
+      });
+    }
+
+    if (chat._count.chatMembers >= 100) {
+      return res.status(409).json({
+        message: "Maximum 100 members are allowed.",
+      });
+    }
+
+    // Verify valid user
+    const member = await prismaPg.user.findUnique({
+      where: { id: memberId },
+      select: { id: true, name: true, username: true, avatarUrl: true },
+    });
+
+    if (!member) {
+      return res.status(404).json({
+        message: "Member not exist.",
+      });
+    }
+
+    // Add or rejoin member
+    const joinedAt = new Date();
+
+    await prismaPg.$transaction(async (tx) => {
+      await tx.chatMember.upsert({
+        where: {
+          userId_chatId: {
+            userId: memberId,
+            chatId,
+          },
+        },
+        create: {
+          userId: memberId,
+          chatId,
+          role: UserRole.member,
+          joinedAt,
+          leftAt: null,
+        },
+        update: {
+          role: UserRole.member,
+          joinedAt,
+          leftAt: null,
+        },
+      });
+
+      // Find and mark old messages as read
+      const oldMessages = await tx.message.findMany({
+        where: {
+          chatId,
+          senderId: { not: memberId },
+          createdAt: {
+            lt: joinedAt,
+          },
+        },
+        select: {
+          id: true,
+        },
+      });
+
+      await tx.messageRead.createMany({
+        data: oldMessages.map((message) => ({
+          messageId: message.id,
+          userId: memberId,
+          readAt: joinedAt,
+        })),
+        skipDuplicates: true,
+      });
+    });
+
+    getSocketServer().to(chatId).emit("member-joined", {
+      id: memberId,
+      name: member.name,
+      username: member.username,
+      avatarUrl: member.avatarUrl,
+      chatId,
+      role: UserRole.member,
+      joinedAt,
+    });
+
+    // Rejoin member response
+    if (targetMember && targetMember.leftAt !== null) {
+      return res.status(200).json({
+        message: "Member joined sucessfully.",
+      });
+    }
+
+    // new member response
+    return res.status(201).json({
+      message: "Member joined sucessfully.",
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({
+      message: "An error accured while adding member.",
+    });
+  }
+};
