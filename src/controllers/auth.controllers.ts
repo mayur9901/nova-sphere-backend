@@ -5,10 +5,7 @@ import jwt from "jsonwebtoken";
 
 // custom modules
 import { prismaPg } from "../db/pg.db.js";
-import {
-  NODE_ENV,
-  REFRESH_TOKEN_SECRET,
-} from "../configs/env.js";
+import { NODE_ENV, REFRESH_TOKEN_SECRET } from "../configs/env.js";
 import {
   deleteCloudinaryAvatar,
   uploadCloudinaryAvatar,
@@ -22,6 +19,7 @@ import {
   generateSessionId,
   REFRESH_TOKEN_TTL,
 } from "../utils/token.js";
+import type { SendOtpInput } from "../utils/validations/auth.validations.js";
 
 const isProduction = NODE_ENV === "production";
 
@@ -86,38 +84,45 @@ const verifySessionToken = (
   };
 };
 
-// redis otp key
-const getOtpKey = (email: string) => {
-  const key = `email-otp:${email}`;
-  return key;
-};
+type OtpPurpose = SendOtpInput["purpose"];
 
-const getOtpAttemptsKey = (email: string) => {
-  const key = `email-otp-attempts:${email}`;
-  return key;
-};
+const getOtpKey = (email: string, purpose: OtpPurpose = "signup") =>
+  purpose === "signup"
+    ? `email-otp:${email}`
+    : `email-otp:password-reset:${email}`;
+
+const getOtpAttemptsKey = (email: string, purpose: OtpPurpose = "signup") =>
+  purpose === "signup"
+    ? `email-otp-attempts:${email}`
+    : `email-otp-attempts:password-reset:${email}`;
 
 // send otp
 export const sendOtp = async (req: Request, res: Response) => {
   try {
-    const { email } = req.body;
+    const { email, purpose } = req.body as SendOtpInput;
 
-    // check user exist
-    const isUserExist = await prismaPg.user.findUnique({
+    const user = await prismaPg.user.findUnique({
       where: {
         email,
       },
+      select: {
+        password: true,
+      },
     });
 
-    if (isUserExist) {
+    if (purpose === "signup" && user) {
       return res.status(400).json({
         message: "User with this email already exists.",
       });
     }
 
+    if (purpose === "password-reset" && !user?.password) {
+      return res.status(400).json({ message: "Cannot change password." });
+    }
+
     // store otp in redis
-    const otpKey = getOtpKey(email);
-    const otpAttemptsKey = getOtpAttemptsKey(email);
+    const otpKey = getOtpKey(email, purpose);
+    const otpAttemptsKey = getOtpAttemptsKey(email, purpose);
     const maxAttempts = 5;
 
     const otp = generateOTP();
@@ -128,9 +133,26 @@ export const sendOtp = async (req: Request, res: Response) => {
         message: `OTP already sent. Try after ${remainingTime} seconds`,
       });
     }
-    await redis.set(otpAttemptsKey, maxAttempts, { EX: 60 });
 
-    await sendOtpEmail(email, otp); // send otp email
+    try {
+      await redis.set(otpAttemptsKey, maxAttempts, { EX: 60 });
+      await sendOtpEmail(email, otp);
+    } catch (error) {
+      await redis.eval(
+        `
+        if redis.call("GET", KEYS[1]) == ARGV[1] then
+          return redis.call("DEL", KEYS[1], KEYS[2])
+        end
+
+        return 0
+        `,
+        {
+          keys: [otpKey, otpAttemptsKey],
+          arguments: [otp],
+        },
+      );
+      throw error;
+    }
 
     return res.status(200).json({
       message: "OTP sent successfully. It is valid for 1 minute.",
@@ -171,7 +193,6 @@ export const signup = async (req: Request, res: Response) => {
     const otpKey = getOtpKey(email);
     const storedOTP = await redis.get(otpKey);
     const otpAttemptsKey = getOtpAttemptsKey(email);
-    const isOtpVerified = verifyOTP(otp, storedOTP as string);
 
     if (!storedOTP) {
       return res.status(400).json({
@@ -179,6 +200,7 @@ export const signup = async (req: Request, res: Response) => {
       });
     }
 
+    const isOtpVerified = verifyOTP(otp, storedOTP);
     const otpAttempts = await redis.get(otpAttemptsKey);
     if (!isOtpVerified) {
       if (Number(otpAttempts)) {
@@ -458,6 +480,129 @@ export const logout = async (req: Request, res: Response) => {
     console.error(error);
     return clearAuthCookies(res.status(500)).json({
       message: "An error occured while logout",
+    });
+  }
+};
+
+// forgot password
+export const forgotPassword = async (req: Request, res: Response) => {
+  try {
+    const { email, newPassword, otp } = req.body;
+
+    const otpKey = getOtpKey(email, "password-reset");
+    const storedOTP = await redis.get(otpKey);
+    if (!storedOTP) {
+      return res.status(400).json({
+        message: "OTP is invalid or expired. Request a new OTP.",
+      });
+    }
+
+    const otpAttemptsKey = getOtpAttemptsKey(email, "password-reset");
+    if (!verifyOTP(otp, storedOTP)) {
+      const remainingAttempts = Number(
+        await redis.eval(
+          `
+          if redis.call("GET", KEYS[1]) ~= ARGV[1] then
+            return -1
+          end
+
+          local attempts = tonumber(redis.call("GET", KEYS[2]))
+          if not attempts or attempts <= 0 then
+            return 0
+          end
+
+          return redis.call("DECR", KEYS[2])
+          `,
+          {
+            keys: [otpKey, otpAttemptsKey],
+            arguments: [storedOTP],
+          },
+        ),
+      );
+
+      if (remainingAttempts < 0) {
+        return res.status(400).json({
+          message: "OTP is invalid or expired. Request a new OTP.",
+        });
+      }
+
+      if (remainingAttempts === 0) {
+        return res.status(400).json({
+          message: "OTP attempts exceeded. Request a new OTP.",
+        });
+      }
+
+      return res.status(400).json({
+        message: `Invalid OTP. You have ${remainingAttempts} attempts remaining.`,
+      });
+    }
+
+    const user = await prismaPg.user.findUnique({
+      where: { email },
+      select: { id: true, password: true },
+    });
+
+    if (!user?.password) {
+      return res.status(400).json({
+        message: "OTP is invalid or expired. Request a new OTP.",
+      });
+    }
+
+    if (await bcrypt.compare(newPassword, user.password)) {
+      return res.status(400).json({
+        message: "New password cannot be the same as the current password.",
+      });
+    }
+
+    const hashedNewPassword = await bcrypt.hash(newPassword, 10);
+    const otpConsumed = Number(
+      await redis.eval(
+        `
+        if redis.call("GET", KEYS[1]) ~= ARGV[1] then
+          return 0
+        end
+
+        local attempts = tonumber(redis.call("GET", KEYS[2]))
+        if not attempts or attempts <= 0 then
+          return -1
+        end
+
+        redis.call("DEL", KEYS[1], KEYS[2])
+        return 1
+        `,
+        {
+          keys: [otpKey, otpAttemptsKey],
+          arguments: [storedOTP],
+        },
+      ),
+    );
+
+    if (otpConsumed < 0) {
+      return res.status(400).json({
+        message: "OTP attempts exceeded. Request a new OTP.",
+      });
+    }
+
+    if (otpConsumed !== 1) {
+      return res.status(400).json({
+        message: "OTP is invalid, expired, or has already been used.",
+      });
+    }
+
+    await prismaPg.user.update({
+      where: { id: user.id },
+      data: {
+        password: hashedNewPassword,
+      },
+    });
+
+    return res.status(200).json({
+      message: "Password reset successfully.",
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({
+      message: "An error accured while forgot password.",
     });
   }
 };

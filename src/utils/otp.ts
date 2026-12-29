@@ -16,11 +16,11 @@ export const sendOtpEmail = async (email: string, otp: string) => {
   await sendEmail({
     to: email,
     subject: "NovaSphere OTP Verification",
-    text: `Your NovaSphere verification code is ${otp}. It expires in 5 minutes. If you did not request this code, you can ignore this email.`,
+    text: `Your NovaSphere verification code is ${otp}. It expires in 1 minute. If you did not request this code, you can ignore this email.`,
     html: `
       <p>Your NovaSphere verification code is:</p>
       <p style="font-size:24px;font-weight:bold;letter-spacing:4px">${otp}</p>
-      <p>This code expires in 5 minutes. If you did not request it, you can ignore this email.</p>
+      <p>This code expires in 1 minute. If you did not request it, you can ignore this email.</p>
     `,
   });
 };
