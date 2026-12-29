@@ -14,6 +14,8 @@ import {
   deleteGroup,
   changeGroupMemberRole,
   addMemberInGroup,
+  leaveGroup,
+  removeGroupMember,
 } from "../controllers/chat.controllers.js";
 import { validateSchema } from "../middlewares/validation.middleware.js";
 import { messageValidationSchema } from "../utils/validations/chat.validations.js";
@@ -41,5 +43,7 @@ router.delete("/clear-chat", authUser, clearChat);
 router.delete("/delete-group", authUser, deleteGroup);
 router.patch("/change-group-member-role", authUser, changeGroupMemberRole);
 router.post("/add-member-in-group", authUser, addMemberInGroup);
+router.post("/leave-group", authUser, leaveGroup);
+router.post("/remove-group-member", authUser, removeGroupMember);
 
 export default router;

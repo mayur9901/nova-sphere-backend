@@ -188,6 +188,7 @@ export const getChatInfoByChatId = async (req: Request, res: Response) => {
         createdAt: true,
         updatedAt: true,
         chatMembers: {
+          where: { leftAt: null },
           select: {
             user: {
               select: {
@@ -1476,3 +1477,213 @@ export const addMemberInGroup = async (req: Request, res: Response) => {
     });
   }
 };
+
+// Remove member from group or leave group
+type GroupMembershipAction = "leave" | "remove";
+
+const updateGroupMembership = async (
+  req: Request,
+  res: Response,
+  action: GroupMembershipAction,
+) => {
+  try {
+    const { chatId, memberId } = req.body;
+    const userId = req.userId;
+
+    // Validate authenticated user
+    if (typeof userId !== "string" || !isValidUUID(userId)) {
+      return res.status(401).json({
+        message: "Authentication required.",
+      });
+    }
+
+    // Validate chat ID
+    if (typeof chatId !== "string" || !isValidUUID(chatId)) {
+      return res.status(400).json({
+        message: "Invalid chat ID.",
+      });
+    }
+
+    // A remove action requires a target member ID.
+    if (
+      action === "remove" &&
+      (typeof memberId !== "string" || !isValidUUID(memberId))
+    ) {
+      return res.status(400).json({
+        message: "Invalid member ID.",
+      });
+    }
+
+    // A leave action always targets the authenticated user.
+    const targetUserId = action === "leave" ? userId : memberId;
+
+    if (targetUserId === userId && action === "remove") {
+      return res.status(400).json({
+        message: "Use the leave group action to remove yourself.",
+      });
+    }
+
+    const now = new Date();
+
+    const result = await prismaPg.$transaction(
+      async (tx) => {
+        const chat = await tx.chat.findFirst({
+          where: {
+            id: chatId,
+            type: ChatType.group,
+          },
+          select: {
+            id: true,
+            chatMembers: {
+              where: {
+                userId: { in: [userId, targetUserId] },
+                leftAt: null,
+              },
+              select: {
+                userId: true,
+                role: true,
+              },
+            },
+          },
+        });
+
+        if (!chat) {
+          return {
+            status: 404,
+            message: "Group not found.",
+          };
+        }
+
+        const requester = chat.chatMembers.find(
+          (member) => member.userId === userId,
+        );
+
+        const targetMember = chat.chatMembers.find(
+          (member) => member.userId === targetUserId,
+        );
+
+        // Requester must be an active member.
+        if (!requester) {
+          return {
+            status: 403,
+            message: "You are not an active member of this group.",
+          };
+        }
+
+        // Removing another member requires admin permission.
+        if (action === "remove" && requester.role !== UserRole.admin) {
+          return {
+            status: 403,
+            message: "Only group admins can remove members.",
+          };
+        }
+
+        if (!targetMember) {
+          return {
+            status: 404,
+            message: "Member not found in this group.",
+          };
+        }
+
+        // Do not allow the last active admin to leave or be removed.
+        if (targetMember.role === UserRole.admin) {
+          const adminCount = await tx.chatMember.count({
+            where: {
+              chatId,
+              role: UserRole.admin,
+              leftAt: null,
+            },
+          });
+
+          if (adminCount <= 1) {
+            return {
+              status: 400,
+              message:
+                "The last admin cannot leave or be removed. Assign another admin first.",
+            };
+          }
+        }
+
+        // Mark membership as inactive; preserve the membership row.
+        const updated = await tx.chatMember.updateMany({
+          where: {
+            userId: targetUserId,
+            chatId,
+            leftAt: null,
+          },
+          data: {
+            leftAt: now,
+          },
+        });
+
+        if (updated.count === 0) {
+          return {
+            status: 409,
+            message: "This member is no longer active in the group.",
+          };
+        }
+
+        return {
+          status: 200,
+          message:
+            action === "leave"
+              ? "You left the group successfully."
+              : "Member removed successfully.",
+          data: {
+            chatId,
+            memberId: targetUserId,
+            leftAt: now,
+          },
+        };
+      },
+      {
+        isolationLevel: "Serializable",
+      },
+    );
+
+    if (result.status !== 200) {
+      return res.status(result.status).json({
+        message: result.message,
+      });
+    }
+
+    // Notify members in the group room.
+    getSocketServer()
+      .to(chatId)
+      .emit(action === "leave" ? "member-left" : "member-removed", {
+        chatId,
+        memberId: targetUserId,
+        leftAt: now,
+      });
+
+    return res.status(200).json({
+      message: result.message,
+      data: result.data,
+    });
+  } catch (error) {
+    console.error("Group membership update error:", error);
+
+    // Serializable transactions can fail when concurrent
+    // operations modify the same data.
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "P2034"
+    ) {
+      return res.status(409).json({
+        message: "A concurrent group update occurred. Please try again.",
+      });
+    }
+
+    return res.status(500).json({
+      message: "An error accured while remove member.",
+    });
+  }
+};
+
+export const leaveGroup = (req: Request, res: Response) =>
+  updateGroupMembership(req, res, "leave");
+
+export const removeGroupMember = (req: Request, res: Response) =>
+  updateGroupMembership(req, res, "remove");
