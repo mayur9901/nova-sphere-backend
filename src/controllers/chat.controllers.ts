@@ -1687,3 +1687,121 @@ export const leaveGroup = (req: Request, res: Response) =>
 
 export const removeGroupMember = (req: Request, res: Response) =>
   updateGroupMembership(req, res, "remove");
+
+// Update group info
+export const editGroupInfo = async (req: Request, res: Response) => {
+  const groupAvatar: { url: string | null; publicId: string | null } = {
+    url: null,
+    publicId: null,
+  };
+
+  try {
+    const { chatId, groupName } = req.body;
+    const userId = req.userId;
+    const groupAvatarFile = req.file;
+
+    // Verify chat id
+    if (typeof chatId !== "string" || !isValidUUID(chatId)) {
+      return res.status(400).json({
+        message: "Invalid chat id.",
+      });
+    }
+
+    // Verify user id
+    if (typeof userId !== "string" || !isValidUUID(userId)) {
+      return res.status(401).json({
+        message: "Authentication required.",
+      });
+    }
+
+    const chat = await prismaPg.chat.findFirst({
+      where: { id: chatId },
+      select: {
+        type: true,
+        groupAvatarUrl: true,
+        groupAvatarPublicId: true,
+        groupName: true,
+        chatMembers: {
+          where: { userId, leftAt: null },
+          select: { role: true },
+        },
+      },
+    });
+
+    if (!chat) {
+      return res.status(404).json({
+        message: "Group not found.",
+      });
+    }
+
+    if (chat.type !== ChatType.group) {
+      return res.status(400).json({
+        message: "This action is allowed only for group chats.",
+      });
+    }
+
+    if (chat.chatMembers[0].role !== UserRole.admin) {
+      return res.status(403).json({
+        message: "Only group members can edit group info.",
+      });
+    }
+
+    if (!groupAvatarFile && chat.groupName === groupName) {
+      return res.status(400).json({
+        message: "No changes detected.",
+      });
+    }
+
+    // Uplaod avatar in cloudinary
+    if (groupAvatarFile) {
+      const uploadedImage = await uploadCloudinaryAvatar(
+        groupAvatarFile.buffer,
+      );
+      groupAvatar.url = uploadedImage.secure_url;
+      groupAvatar.publicId = uploadedImage.public_id;
+    }
+
+    const updatedChat = await prismaPg.chat.update({
+      where: { id: chatId, type: ChatType.group },
+      data: {
+        groupName,
+        groupAvatarUrl: groupAvatarFile ? groupAvatar.url : chat.groupAvatarUrl,
+        groupAvatarPublicId: groupAvatarFile
+          ? groupAvatar.publicId
+          : chat.groupAvatarPublicId,
+      },
+    });
+
+    if (chat.groupAvatarPublicId) {
+      try {
+        await deleteCloudinaryAvatar(chat.groupAvatarPublicId);
+      } catch (error) {
+        console.error("Failed to delete old group avatar: ", {
+          publicId: chat.groupAvatarPublicId,
+          error,
+        });
+      }
+    }
+
+    getSocketServer().to(chatId).emit("group-info-updated", {
+      groupName: updatedChat.groupName,
+      groupAvatarUrl: updatedChat.groupAvatarUrl,
+    });
+
+    return res.status(200).json({
+      message: "Group info updated successfully.",
+      updatedGroupInfo: {
+        groupName: updatedChat.groupName,
+        groupAvatarUrl: updatedChat.groupAvatarUrl,
+      },
+    });
+  } catch (error) {
+    console.error("Failed to edit group info: ", {
+      publicId: groupAvatar.publicId,
+      error,
+    });
+    return res.status(500).json({
+      message: "An error accured to edit group info.",
+    });
+  }
+};

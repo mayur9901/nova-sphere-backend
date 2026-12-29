@@ -16,9 +16,13 @@ import {
   addMemberInGroup,
   leaveGroup,
   removeGroupMember,
+  editGroupInfo,
 } from "../controllers/chat.controllers.js";
 import { validateSchema } from "../middlewares/validation.middleware.js";
-import { messageValidationSchema } from "../utils/validations/chat.validations.js";
+import {
+  editGroupInfoValidationSchema,
+  messageValidationSchema,
+} from "../utils/validations/chat.validations.js";
 import { uploadMessageFiles } from "../middlewares/upload-message-files.middlewar.js";
 import { uploadAvatar } from "../middlewares/upload.middlewares.js";
 
@@ -45,5 +49,12 @@ router.patch("/change-group-member-role", authUser, changeGroupMemberRole);
 router.post("/add-member-in-group", authUser, addMemberInGroup);
 router.post("/leave-group", authUser, leaveGroup);
 router.post("/remove-group-member", authUser, removeGroupMember);
+router.patch(
+  "/edit-group-info",
+  uploadAvatar,
+  validateSchema(editGroupInfoValidationSchema),
+  authUser,
+  editGroupInfo,
+);
 
 export default router;
