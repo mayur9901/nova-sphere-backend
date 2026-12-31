@@ -69,6 +69,8 @@ export const initializeSocket = (
 
   io.on("connection", async (socket) => {
     const userId = socket.data.userId;
+    socket.join(`user:${userId}`);
+    
     try {
       const isFirstConnection = await addUserSocket(userId, socket.id);
 

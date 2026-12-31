@@ -326,19 +326,44 @@ export const sendMessage = async (req: Request, res: Response) => {
       });
     }
 
-    const membership = await prismaPg.chatMember.findUnique({
+    const chat = await prismaPg.chat.findFirst({
       where: {
-        userId_chatId: {
-          userId,
-          chatId,
+        id: chatId,
+        chatMembers: { some: { userId, leftAt: null } },
+      },
+      select: {
+        type: true,
+        chatMembers: {
+          where: { leftAt: null },
+          select: {
+            userId: true,
+            user: {
+              select: { id: true, avatarUrl: true, name: true, username: true },
+            },
+          },
         },
       },
-      select: { leftAt: true },
     });
 
-    if (!membership || membership.leftAt !== null) {
+    if (!chat) {
       return res.status(403).json({
         message: "You are not a member of this chat.",
+      });
+    }
+
+    const recipientId =
+      chat.type === ChatType.private
+        ? chat.chatMembers.find((member) => member.userId !== userId)?.userId
+        : undefined;
+
+    const senderInfo =
+      chat.type === ChatType.private
+        ? chat.chatMembers.find((member) => member.user)
+        : undefined;
+
+    if (chat.type === ChatType.private && !recipientId) {
+      return res.status(409).json({
+        message: "Private chat membership is invalid.",
       });
     }
 
@@ -402,7 +427,13 @@ export const sendMessage = async (req: Request, res: Response) => {
       messageAttachments: message.messageAttachments,
     };
 
-    getSocketServer().to(chatId).emit("new-message", data);
+    const io = getSocketServer();
+
+    if (recipientId) {
+      io.to(`user:${recipientId}`).emit("new-message", { data, senderInfo });
+    } else {
+      io.to(chatId).emit("new-message", { data });
+    }
 
     return res.status(200).json({
       message: "Message sent successfully.",
@@ -903,6 +934,14 @@ export const createGroup = async (req: Request, res: Response) => {
       },
     });
 
+    users.map((user) => {
+      getSocketServer().to(`user:${user.id}`).emit("group-created", {
+        chatId: chat.id,
+        name: chat.groupName,
+        avatarUrl: chat.groupAvatarUrl,
+      });
+    });
+
     // Response
     return res.status(201).json({
       message: "Group created successfully.",
@@ -1326,6 +1365,8 @@ export const addMemberInGroup = async (req: Request, res: Response) => {
       where: { id: chatId },
       select: {
         type: true,
+        groupName: true,
+        groupAvatarUrl: true,
         chatMembers: {
           where: { userId: { in: [userId, memberId] } },
           select: {
@@ -1447,6 +1488,12 @@ export const addMemberInGroup = async (req: Request, res: Response) => {
         })),
         skipDuplicates: true,
       });
+    });
+
+    getSocketServer().to(`user:${memberId}`).emit("you-joined-group", {
+      chatId,
+      name: chat.groupName,
+      avatarUrl: chat.groupAvatarUrl,
     });
 
     getSocketServer().to(chatId).emit("member-joined", {
@@ -1655,6 +1702,8 @@ const updateGroupMembership = async (
         memberId: targetUserId,
         leftAt: now,
       });
+
+    getSocketServer().to(`user:${targetUserId}`).emit("left-group", { chatId });
 
     return res.status(200).json({
       message: result.message,
