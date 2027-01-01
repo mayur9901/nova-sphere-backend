@@ -9,9 +9,10 @@ const httpServer = createServer(app);
 
 const socketServer = initializeSocket(httpServer, FRONTEND_ORIGIN);
 
+let isShuttingDown = false;
 let cleanupPromise: Promise<void> | undefined;
 
-const cleanup = () => {
+const cleanup = (): Promise<void> => {
   if (!cleanupPromise) {
     cleanupPromise = (async () => {
       const results = await Promise.allSettled([
@@ -21,7 +22,7 @@ const cleanup = () => {
 
       for (const result of results) {
         if (result.status === "rejected") {
-          console.error("Error during server cleanup:", result.reason);
+          console.error("Cleanup error:", result.reason);
         }
       }
     })();
@@ -30,42 +31,51 @@ const cleanup = () => {
   return cleanupPromise;
 };
 
-httpServer.on("close", () => {
-  void cleanup();
-});
-
-let isShuttingDown = false;
-const shutdown = (signal: "SIGINT" | "SIGTERM") => {
-  if (isShuttingDown) {
-    return;
-  }
+const shutdown = async (signal: "SIGINT" | "SIGTERM") => {
+  if (isShuttingDown) return;
 
   isShuttingDown = true;
-  console.log(`${signal} received. Closing server...`);
-  socketServer.close(() => {
-    void cleanup();
+  console.log(`${signal} received. Shutting down gracefully...`);
+
+  // Stop accepting new HTTP connections and close Socket.IO.
+  socketServer.close(async () => {
+    await cleanup();
+    console.log("Server shutdown completed.");
+    process.exit(0);
   });
+
+  // Fallback if shutdown gets stuck.
+  setTimeout(() => {
+    console.error("Graceful shutdown timed out.");
+    process.exit(1);
+  }, 10_000).unref();
 };
 
-process.on("SIGINT", () => shutdown("SIGINT"));
-process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
-// Prisma pg db connection
-(async () => {
+const startServer = async () => {
   try {
+    // Connect PostgreSQL.
     await prismaPg.$connect();
-    console.log("Prisma pg connected");
+    console.log("Prisma PostgreSQL connected.");
+
+    // Connect Redis.
+    await connectRedis();
+    console.log("Redis connected.");
+
+    // Start HTTP server.
+    const port = Number(PORT) || 8000;
+
+    httpServer.listen(port, "0.0.0.0", () => {
+      console.log(`Server running on port ${port}.`);
+    });
   } catch (error) {
-    console.error(error);
+    console.error("Server startup failed:", error);
+
+    await cleanup();
+    process.exit(1);
   }
-})();
+};
 
-// redis connection
-(async () => {
-  await connectRedis();
-})();
-
-// Start the server
-httpServer.listen((Number(PORT) || 8000), "0.0.0.0", () => {
-  console.log(`Server running at port ${PORT}`);
-});
+void startServer();
