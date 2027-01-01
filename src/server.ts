@@ -66,6 +66,6 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 })();
 
 // Start the server
-httpServer.listen(PORT || 8000, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
+httpServer.listen((Number(PORT) || 8000), "0.0.0.0", () => {
+  console.log(`Server running at port ${PORT}`);
 });
