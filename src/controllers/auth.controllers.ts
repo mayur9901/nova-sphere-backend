@@ -28,6 +28,7 @@ const authCookieOptions: CookieOptions = {
   httpOnly: true,
   sameSite: isProduction ? "none" : "lax",
   secure: isProduction,
+  path: "/",
 };
 
 // Generate access and refresh token
