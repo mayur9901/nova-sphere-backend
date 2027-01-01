@@ -18,6 +18,6 @@ export const CLOUDINARY_URL = process.env.CLOUDINARY_URL;
 // redis configs
 export const REDIS_URL = process.env.REDIS_URL;
 
-// nodemailer configs
+// brevo mail configs
 export const SENDER_MAIL = process.env.SENDER_MAIL;
-export const SENDER_MAIL_PASSKEY = process.env.SENDER_MAIL_PASSKEY;
+export const BREVO_API_KEY = process.env.BREVO_API_KEY;
