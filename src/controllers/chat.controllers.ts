@@ -376,7 +376,7 @@ export const sendMessage = async (req: Request, res: Response) => {
         });
 
         return {
-          fileUrl: uploaded.url,
+          fileUrl: uploaded.secure_url,
           publicId: uploaded.public_id,
           fileName: file.originalname,
           mimeType: file.mimetype,
