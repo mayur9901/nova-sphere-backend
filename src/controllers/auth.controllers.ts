@@ -55,13 +55,19 @@ const setAuthCookies = (
     .cookie("refreshToken", refreshToken, {
       ...authCookieOptions,
       maxAge: REFRESH_TOKEN_TTL * 1000,
+    })
+    .cookie("authorized", "true", {
+      ...authCookieOptions,
+      httpOnly: false,
+      maxAge: REFRESH_TOKEN_TTL * 1000,
     });
 
 // Clear access and refresh token cookies
 const clearAuthCookies = (res: Response) =>
   res
     .clearCookie("accessToken", authCookieOptions)
-    .clearCookie("refreshToken", authCookieOptions);
+    .clearCookie("refreshToken", authCookieOptions)
+    .clearCookie("authorized", { ...authCookieOptions, httpOnly: false });
 
 // Returns decoded jwt tokens
 const verifySessionToken = (
