@@ -48,8 +48,7 @@ const verifySessionToken = (
 const clearAuthCookies = (res: Response) =>
   res
     .clearCookie("accessToken", authCookieOptions)
-    .clearCookie("refreshToken", authCookieOptions)
-    .clearCookie("authorized", { ...authCookieOptions, httpOnly: false });
+    .clearCookie("refreshToken", authCookieOptions);
 
 // update profile
 export const updateProfile = async (req: Request, res: Response) => {
